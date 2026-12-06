@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>My cards – Khaznet El Kora</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar" id="topbar"></header>
+
+  <main class="layout">
+    <section class="panel" aria-labelledby="add-title">
+      <h2 id="add-title">Add one card</h2>
+
+      <form id="add-form" novalidate>
+        <div class="field">
+          <label for="player">Player name</label>
+          <input id="player" type="text" autocomplete="off" placeholder="Start typing, e.g. Salah" required />
+          <div class="suggest" id="suggest" hidden></div>
+        </div>
+
+        <div class="row">
+          <div class="field">
+            <label for="club">Club</label>
+            <input id="club" type="text" />
+          </div>
+          <div class="field">
+            <label for="nationality">Nationality</label>
+            <input id="nationality" type="text" />
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="field">
+            <label for="company">Company</label>
+            <input id="company" type="text" list="companies" placeholder="Panini, Topps..." />
+            <datalist id="companies"></datalist>
+          </div>
+          <div class="field">
+            <label for="set">Set / line</label>
+            <input id="set" type="text" list="sets" placeholder="Prizm, Match Attax..." />
+            <datalist id="sets"></datalist>
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="field">
+            <label for="year">Card year</label>
+            <input id="year" type="number" min="1900" max="2100" />
+          </div>
+          <div class="field">
+            <label for="source">Price note</label>
+            <input id="source" type="text" placeholder="e.g. eBay sold" />
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="field">
+            <label for="low">Price from ($)</label>
+            <input id="low" type="number" min="0" step="0.01" />
+          </div>
+          <div class="field">
+            <label for="high">Price to ($)</label>
+            <input id="high" type="number" min="0" step="0.01" />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="photo">Photo of the card</label>
+          <input id="photo" type="file" accept="image/*" />
+          <img id="preview" class="preview" alt="Preview of the selected card photo" hidden />
+        </div>
+
+        <button type="submit" id="save">Save card</button>
+        <p class="msg" id="add-msg" aria-live="polite"></p>
+        <p class="meta">Have many photos? Use <a href="bulk.html">Add many</a> to upload up to 25 at once.</p>
+      </form>
+    </section>
+
+    <section aria-labelledby="coll-title">
+      <div class="collection-head">
+        <div>
+          <h2 id="coll-title">My collection</h2>
+          <span class="meta" id="count"></span>
+        </div>
+        <div>
+          <label for="filter" class="meta">Search my cards</label>
+          <input id="filter" type="search" placeholder="Player, club or nationality" />
+        </div>
+      </div>
+      <div class="grid" id="grid"></div>
+    </section>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="app.js"></script>
+  <script>
+    (async () => {
+      const { user } = await initPage("cards");
+      fillDatalist("companies", COMPANIES);
+      fillDatalist("sets", SETS);
+
+      let cards = [];
+
+      const grid = $("#grid");
+      const countEl = $("#count");
+      const filterEl = $("#filter");
+      const nameEl = $("#player");
+      const suggestEl = $("#suggest");
+      const photoEl = $("#photo");
+      const previewEl = $("#preview");
+      const addMsg = $("#add-msg");
+      const saveBtn = $("#save");
+
+      // ---------- load + draw the collection ----------
+      async function loadCards() {
+        const { data, error } = await db
+          .from("cards")
+          .select("*")
+          .eq("owner_id", user.id) // only my own cards on this page
+          .order("created_at", { ascending: false });
+        if (error) {
+          grid.replaceChildren(el("div", { class: "empty", text: "Could not load your cards: " + error.message }));
+          return;
+        }
+        cards = data;
+        draw();
+      }
+
+      function draw() {
+        const q = filterEl.value.trim().toLowerCase();
+        const shown = cards.filter((c) =>
+          [c.player_name, c.club, c.nationality].filter(Boolean).join(" ").toLowerCase().includes(q)
+        );
+        countEl.textContent = cards.length + (cards.length === 1 ? " card" : " cards");
+
+        if (!shown.length) {
+          const text = cards.length ? "No card matches that search." : "No cards yet. Add your first card with the form.";
+          grid.replaceChildren(el("div", { class: "empty", text }));
+          return;
+        }
+        grid.replaceChildren(...shown.map((c) => cardTile(c, { onDelete: removeCard })));
+      }
+
+      async function removeCard(c) {
+        if (!confirm("Delete " + c.player_name + " from your collection?")) return;
+        const { error } = await db.from("cards").delete().eq("id", c.id);
+        if (error) return alert("Could not delete: " + error.message);
+
+        // also remove the photo file from storage
+        const marker = "/card-photos/";
+        if (c.photo_url && c.photo_url.includes(marker)) {
+          const path = decodeURIComponent(c.photo_url.split(marker)[1].split("?")[0]);
+          await db.storage.from("card-photos").remove([path]);
+        }
+        loadCards();
+      }
+
+      filterEl.addEventListener("input", draw);
+
+      // ---------- player name search (TheSportsDB free API) ----------
+      let timer;
+      nameEl.addEventListener("input", () => {
+        clearTimeout(timer);
+        const q = nameEl.value.trim();
+        if (q.length < 3) return hideSuggest();
+        timer = setTimeout(() => searchPlayers(q), 400);
+      });
+      document.addEventListener("click", (e) => {
+        if (!suggestEl.contains(e.target) && e.target !== nameEl) hideSuggest();
+      });
+
+      function hideSuggest() {
+        suggestEl.hidden = true;
+        suggestEl.replaceChildren();
+      }
+
+      async function searchPlayers(q) {
+        try {
+          const res = await fetch(
+            "https://www.thesportsdb.com/api/v1/json/3/searchplayers.php?p=" + encodeURIComponent(q)
+          );
+          const json = await res.json();
+          const players = (json.player || []).filter((p) => p.strSport === "Soccer").slice(0, 6);
+          if (!players.length) return hideSuggest();
+
+          suggestEl.replaceChildren(
+            ...players.map((p) =>
+              el(
+                "button",
+                {
+                  type: "button",
+                  onclick: () => {
+                    nameEl.value = p.strPlayer || "";
+                    $("#club").value = p.strTeam || "";
+                    $("#nationality").value = p.strNationality || "";
+                    hideSuggest();
+                  },
+                },
+                el("span", { text: p.strPlayer }),
+                el("small", { text: [p.strTeam, p.strNationality].filter(Boolean).join(", ") })
+              )
+            )
+          );
+          suggestEl.hidden = false;
+        } catch {
+          hideSuggest(); // search is optional: you can always type the details yourself
+        }
+      }
+
+      // ---------- photo preview ----------
+      photoEl.addEventListener("change", () => {
+        const file = photoEl.files[0];
+        if (!file) return (previewEl.hidden = true);
+        previewEl.src = URL.createObjectURL(file);
+        previewEl.hidden = false;
+      });
+
+      // ---------- save a card ----------
+      $("#add-form").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const say = (text, type = "") => {
+          addMsg.textContent = text;
+          addMsg.className = "msg " + type;
+        };
+
+        const name = nameEl.value.trim();
+        if (!name) return say("Enter the player name.", "error");
+
+        saveBtn.disabled = true;
+        say("Saving...");
+
+        let photoUrl = null;
+        const file = photoEl.files[0];
+        if (file) {
+          const safe = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+          const path = user.id + "/" + Date.now() + "-" + safe;
+          const up = await db.storage.from("card-photos").upload(path, file);
+          if (up.error) {
+            saveBtn.disabled = false;
+            return say("Photo upload failed: " + up.error.message, "error");
+          }
+          photoUrl = db.storage.from("card-photos").getPublicUrl(path).data.publicUrl;
+        }
+
+        const numberOrNull = (id) => ($(id).value === "" ? null : Number($(id).value));
+
+        const { error } = await db.from("cards").insert({
+          owner_id: user.id,
+          player_name: name,
+          club: $("#club").value.trim() || null,
+          nationality: $("#nationality").value.trim() || null,
+          company: $("#company").value.trim() || null,
+          card_set: $("#set").value.trim() || null,
+          card_year: numberOrNull("#year"),
+          price_low: numberOrNull("#low"),
+          price_high: numberOrNull("#high"),
+          price_source: $("#source").value.trim() || null,
+          photo_url: photoUrl,
+        });
+
+        saveBtn.disabled = false;
+        if (error) return say("Could not save: " + error.message, "error");
+
+        $("#add-form").reset();
+        previewEl.hidden = true;
+        say("Card saved.", "ok");
+        loadCards();
+      });
+
+      loadCards();
+    })();
+  </script>
+</body>
+</html>

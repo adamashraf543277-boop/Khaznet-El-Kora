@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Khaznet El Kora – Log in</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="login">
+    <section class="login-art">
+      <div class="brand">Khaznet El Kora <span lang="ar" dir="rtl">خزنة الكورة</span></div>
+      <h1>Every card you own, in one binder.</h1>
+      <p>Photograph your football cards, let the site read them, and keep your whole collection organised.</p>
+    </section>
+
+    <section class="login-form">
+      <div class="login-box">
+        <div class="tabs" role="tablist">
+          <button type="button" role="tab" id="tab-login" aria-selected="true">Log in</button>
+          <button type="button" role="tab" id="tab-signup" aria-selected="false">Create account</button>
+        </div>
+
+        <form id="form" novalidate>
+          <div class="field" id="username-field" hidden>
+            <label for="username">Username</label>
+            <input id="username" type="text" autocomplete="username" maxlength="24" placeholder="letters, numbers and _" />
+          </div>
+          <div class="field">
+            <label for="email">Email</label>
+            <input id="email" type="email" autocomplete="email" required />
+          </div>
+          <div class="field">
+            <label for="password">Password</label>
+            <input id="password" type="password" autocomplete="current-password" minlength="6" required />
+          </div>
+          <button class="submit" id="submit" type="submit">Log in</button>
+          <p class="msg" id="msg" aria-live="polite"></p>
+        </form>
+      </div>
+    </section>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="app.js"></script>
+  <script>
+    let mode = "login";
+
+    const form = $("#form");
+    const msg = $("#msg");
+    const submit = $("#submit");
+
+    function say(text, type = "") {
+      msg.textContent = text;
+      msg.className = "msg " + type;
+    }
+
+    function setMode(next) {
+      mode = next;
+      const signup = mode === "signup";
+      $("#tab-login").setAttribute("aria-selected", String(!signup));
+      $("#tab-signup").setAttribute("aria-selected", String(signup));
+      $("#username-field").hidden = !signup;
+      $("#password").autocomplete = signup ? "new-password" : "current-password";
+      submit.textContent = signup ? "Create account" : "Log in";
+      say("");
+    }
+
+    $("#tab-login").onclick = () => setMode("login");
+    $("#tab-signup").onclick = () => setMode("signup");
+
+    if (new URLSearchParams(location.search).get("disabled")) {
+      say("This account has been disabled by the admin.", "error");
+    } else {
+      // Already signed in? Go straight to the collection.
+      db.auth.getSession().then(({ data }) => {
+        if (data.session) window.location.href = "cards.html";
+      });
+    }
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const email = $("#email").value.trim();
+      const password = $("#password").value;
+      const username = $("#username").value.trim().toLowerCase();
+
+      if (!email || password.length < 6) return say("Enter your email and a password of at least 6 characters.", "error");
+      if (mode === "signup" && !/^[a-z0-9_]{3,24}$/.test(username)) {
+        return say("Username: 3 to 24 letters, numbers or underscores.", "error");
+      }
+
+      submit.disabled = true;
+      say("One moment...");
+
+      if (mode === "signup") {
+        const { data, error } = await db.auth.signUp({
+          email,
+          password,
+          options: { data: { username } }, // the database creates the profile from this
+        });
+        submit.disabled = false;
+        if (error) {
+          const taken = /database error/i.test(error.message);
+          return say(taken ? "That username is already taken. Choose another." : error.message, "error");
+        }
+        if (data.session) return (window.location.href = "cards.html");
+        return say("Account created. Check your email to confirm it, then log in.", "ok");
+      }
+
+      const { error } = await db.auth.signInWithPassword({ email, password });
+      submit.disabled = false;
+      if (error) return say("Wrong email or password.", "error");
+      window.location.href = "cards.html";
+    });
+  </script>
+</body>
+</html>

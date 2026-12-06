@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Friends – Khaznet El Kora</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar" id="topbar"></header>
+
+  <main class="page">
+    <h1 class="page-title">Friends</h1>
+    <p class="lead">
+      Add a friend by username. After they accept, each of you decides whether the other can see your cards.
+      Nobody sees your cards unless you allow it.
+    </p>
+
+    <section class="block" aria-labelledby="add-title">
+      <h2 id="add-title">Add a friend</h2>
+      <form id="add-form" class="inline-form" novalidate>
+        <input id="friend-name" type="text" placeholder="Friend's username" autocomplete="off" aria-label="Friend's username" />
+        <button type="submit">Send request</button>
+      </form>
+      <p class="msg" id="add-msg" aria-live="polite"></p>
+    </section>
+
+    <section class="block" aria-labelledby="in-title">
+      <h2 id="in-title">Requests for you</h2>
+      <div id="incoming"></div>
+    </section>
+
+    <section class="block" aria-labelledby="out-title">
+      <h2 id="out-title">Requests you sent</h2>
+      <div id="outgoing"></div>
+    </section>
+
+    <section class="block" aria-labelledby="friends-title">
+      <h2 id="friends-title">My friends</h2>
+      <div id="friends"></div>
+    </section>
+
+    <section class="block" id="friend-cards" hidden aria-labelledby="fc-title">
+      <div class="collection-head">
+        <div>
+          <h2 id="fc-title"></h2>
+          <span class="meta" id="fc-count"></span>
+        </div>
+        <button type="button" class="ghost small" id="fc-close">Close</button>
+      </div>
+      <div class="grid" id="fc-grid"></div>
+    </section>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="app.js"></script>
+  <script>
+    (async () => {
+      const { user } = await initPage("friends");
+
+      const names = {}; // user id -> username
+      let rows = [];
+
+      const addMsg = $("#add-msg");
+      const say = (text, type = "") => {
+        addMsg.textContent = text;
+        addMsg.className = "msg " + type;
+      };
+      const nameOf = (id) => names[id] || "Unknown user";
+
+      // run an action, show any error, then refresh the lists
+      async function act(fn) {
+        const { error } = await fn();
+        if (error) alert(error.message);
+        await load();
+      }
+
+      async function load() {
+        const { data, error } = await db
+          .from("friendships")
+          .select("*")
+          .or("requester_id.eq." + user.id + ",receiver_id.eq." + user.id);
+        if (error) return say("Could not load friends: " + error.message, "error");
+        rows = data;
+
+        const ids = [...new Set(rows.flatMap((f) => [f.requester_id, f.receiver_id]))];
+        if (ids.length) {
+          const { data: people } = await db.from("profiles").select("id, username").in("id", ids);
+          (people || []).forEach((p) => (names[p.id] = p.username));
+        }
+        draw();
+      }
+
+      function emptyLine(text) {
+        return el("p", { class: "empty-line", text });
+      }
+
+      function draw() {
+        // requests for me
+        const incoming = rows.filter((f) => f.status === "pending" && f.receiver_id === user.id);
+        $("#incoming").replaceChildren(
+          ...(incoming.length
+            ? incoming.map((f) =>
+                el(
+                  "div",
+                  { class: "list-row" },
+                  el("span", { class: "name", text: nameOf(f.requester_id) }),
+                  el(
+                    "div",
+                    { class: "controls" },
+                    el("button", { type: "button", text: "Accept", onclick: () => act(() => db.rpc("respond_friend_request", { p_id: f.id, p_accept: true })) }),
+                    el("button", { type: "button", class: "ghost", text: "Decline", onclick: () => act(() => db.rpc("respond_friend_request", { p_id: f.id, p_accept: false })) })
+                  )
+                )
+              )
+            : [emptyLine("No requests right now.")])
+        );
+
+        // requests I sent
+        const outgoing = rows.filter((f) => f.status === "pending" && f.requester_id === user.id);
+        $("#outgoing").replaceChildren(
+          ...(outgoing.length
+            ? outgoing.map((f) =>
+                el(
+                  "div",
+                  { class: "list-row" },
+                  el("span", { class: "name", text: nameOf(f.receiver_id) }),
+                  el(
+                    "div",
+                    { class: "controls" },
+                    el("span", { class: "meta", text: "Waiting for them to accept" }),
+                    el("button", { type: "button", class: "ghost small", text: "Cancel", onclick: () => act(() => db.from("friendships").delete().eq("id", f.id)) })
+                  )
+                )
+              )
+            : [emptyLine("You have no pending requests.")])
+        );
+
+        // friends
+        const friends = rows.filter((f) => f.status === "accepted");
+        $("#friends").replaceChildren(
+          ...(friends.length
+            ? friends.map(friendRow)
+            : [emptyLine("No friends yet. Send a request using a username.")])
+        );
+      }
+
+      function friendRow(f) {
+        const iAmRequester = f.requester_id === user.id;
+        const otherId = iAmRequester ? f.receiver_id : f.requester_id;
+        const theyCanSeeMine = iAmRequester ? f.receiver_can_see : f.requester_can_see;
+        const iCanSeeTheirs = iAmRequester ? f.requester_can_see : f.receiver_can_see;
+
+        const share = el("input", { type: "checkbox", ...(theyCanSeeMine ? { checked: "" } : {}) });
+        share.addEventListener("change", () => act(() => db.rpc("set_sharing", { p_id: f.id, p_allow: share.checked })));
+
+        let theirs;
+        if (f.admin_blocked) {
+          theirs = el("span", { class: "badge bad", text: "Blocked by the admin" });
+        } else if (iCanSeeTheirs) {
+          theirs = el("button", { type: "button", class: "small", text: "View their cards", onclick: () => showCards(otherId) });
+        } else {
+          theirs = el("span", { class: "meta", text: "They have not shared their cards with you" });
+        }
+
+        return el(
+          "div",
+          { class: "list-row" },
+          el("span", { class: "name", text: nameOf(otherId) }),
+          el(
+            "div",
+            { class: "controls" },
+            el("label", { class: "check" }, share, "They can see my cards"),
+            theirs,
+            el("button", {
+              type: "button",
+              class: "danger small",
+              text: "Unfriend",
+              onclick: () => {
+                if (confirm("Remove " + nameOf(otherId) + " from your friends?")) act(() => db.from("friendships").delete().eq("id", f.id));
+              },
+            })
+          )
+        );
+      }
+
+      // ---------- look at a friend's cards ----------
+      async function showCards(otherId) {
+        const box = $("#friend-cards");
+        box.hidden = false;
+        $("#fc-title").textContent = "Cards of " + nameOf(otherId);
+        $("#fc-count").textContent = "";
+        const grid = $("#fc-grid");
+        grid.replaceChildren(el("div", { class: "empty", text: "Loading..." }));
+
+        const { data, error } = await db
+          .from("cards")
+          .select("*")
+          .eq("owner_id", otherId)
+          .order("created_at", { ascending: false });
+
+        if (error) return grid.replaceChildren(el("div", { class: "empty", text: "Could not load: " + error.message }));
+        if (!data.length) {
+          return grid.replaceChildren(el("div", { class: "empty", text: "No cards to show. They may have none yet, or they stopped sharing." }));
+        }
+        $("#fc-count").textContent = data.length + (data.length === 1 ? " card" : " cards");
+        grid.replaceChildren(...data.map((c) => cardTile(c)));
+        box.scrollIntoView({ behavior: "smooth" });
+      }
+
+      $("#fc-close").addEventListener("click", () => ($("#friend-cards").hidden = true));
+
+      // ---------- send a request ----------
+      $("#add-form").addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const name = $("#friend-name").value.trim().toLowerCase();
+        if (!name) return say("Type your friend's username.", "error");
+
+        const { data: target } = await db.from("profiles").select("id, username").eq("username", name).maybeSingle();
+        if (!target) return say("No user has that username.", "error");
+        if (target.id === user.id) return say("That is your own username.", "error");
+
+        const { error } = await db.from("friendships").insert({ requester_id: user.id, receiver_id: target.id });
+        if (error) {
+          const already = error.code === "23505";
+          return say(already ? "You already have a request or friendship with " + target.username + "." : error.message, "error");
+        }
+        say("Request sent to " + target.username + ".", "ok");
+        $("#add-form").reset();
+        load();
+      });
+
+      load();
+    })();
+  </script>
+</body>
+</html>

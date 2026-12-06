@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Add many cards – Khaznet El Kora</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar" id="topbar"></header>
+
+  <main class="page">
+    <h1 class="page-title">Add many cards</h1>
+    <p class="lead">
+      Choose up to 25 photos at a time, one card per photo. The site reads each card (player, club, nationality,
+      company, set, year) and suggests a price range. Check the details, fix anything that is wrong, then save them all.
+    </p>
+
+    <section class="block">
+      <label for="files">Card photos</label>
+      <input id="files" type="file" accept="image/*" multiple />
+
+      <div class="bulk-controls">
+        <label class="check"><input id="auto" type="checkbox" checked /> Read the cards automatically</label>
+        <label class="check"><input id="lookup" type="checkbox" checked /> Look up prices online (slower)</label>
+        <span class="meta" id="slots"></span>
+      </div>
+      <p class="msg" id="top-msg" aria-live="polite"></p>
+    </section>
+
+    <section id="bulk-list" class="bulk-list" aria-live="polite"></section>
+
+    <div class="savebar" id="savebar" hidden>
+      <button type="button" id="save-all">Save all cards</button>
+      <span class="meta" id="save-msg" aria-live="polite"></span>
+      <a class="btn ghost" id="to-cards" href="cards.html" hidden>Go to my cards</a>
+    </div>
+  </main>
+
+  <datalist id="companies"></datalist>
+  <datalist id="sets"></datalist>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="app.js"></script>
+  <script>
+    (async () => {
+      const { user } = await initPage("bulk");
+      fillDatalist("companies", COMPANIES);
+      fillDatalist("sets", SETS);
+
+      const MAX = 25;
+      const FIELDS = [
+        ["player_name", "Player", "text"],
+        ["club", "Club", "text"],
+        ["nationality", "Nationality", "text"],
+        ["company", "Company", "text", "companies"],
+        ["card_set", "Set / line", "text", "sets"],
+        ["card_year", "Year", "number"],
+        ["price_low", "Price from ($)", "number"],
+        ["price_high", "Price to ($)", "number"],
+      ];
+
+      let items = []; // one per photo
+      let nextId = 1;
+
+      const listEl = $("#bulk-list");
+      const topMsg = $("#top-msg");
+      const saveBar = $("#savebar");
+      const saveBtn = $("#save-all");
+      const saveMsg = $("#save-msg");
+
+      function say(node, text, type = "") {
+        node.textContent = text;
+        node.className = node.className.replace(/\b(ok|error)\b/g, "").trim() + (type ? " " + type : "");
+      }
+
+      function updateSlots() {
+        const open = items.filter((i) => !i.saved).length;
+        $("#slots").textContent = open + " of " + MAX + " photos in this batch";
+        saveBar.hidden = open === 0 && !items.some((i) => i.saved);
+      }
+
+      // Make the photo smaller (faster to upload and read) and return base64 too
+      async function shrink(file, max = 1400) {
+        const bmp = await createImageBitmap(file);
+        const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
+        const w = Math.round(bmp.width * scale);
+        const h = Math.round(bmp.height * scale);
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        canvas.getContext("2d").drawImage(bmp, 0, 0, w, h);
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85));
+        const base64 = await new Promise((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result).split(",")[1]);
+          reader.readAsDataURL(blob);
+        });
+        return { blob, base64, url: URL.createObjectURL(blob) };
+      }
+
+      function buildRow(item) {
+        item.inputs = {};
+        const fields = FIELDS.map(([key, label, type, list]) => {
+          const id = "f" + item.id + "-" + key;
+          const input = el("input", { id, type, ...(list ? { list } : {}), ...(type === "number" ? { step: "any", min: "0" } : {}) });
+          item.inputs[key] = input;
+          return el("div", {}, el("label", { for: id, text: label }), input);
+        });
+        item.statusEl = el("div", { class: "bulk-status" });
+        item.rowEl = el(
+          "div",
+          { class: "bulk-row" },
+          el("img", { src: item.url, alt: "Card photo " + item.id }),
+          el("div", { class: "bulk-fields" }, fields, item.statusEl),
+          el("button", {
+            type: "button",
+            class: "danger small remove",
+            text: "Remove",
+            onclick: () => {
+              items = items.filter((i) => i !== item);
+              item.rowEl.remove();
+              updateSlots();
+            },
+          })
+        );
+        listEl.append(item.rowEl);
+      }
+
+      function setStatus(item, text, type = "") {
+        item.statusEl.textContent = text;
+        item.statusEl.className = "bulk-status " + type;
+      }
+
+      // ---------- read one card with the card reader ----------
+      async function analyze(item) {
+        setStatus(item, "Reading the card...");
+        try {
+          const { data, error } = await db.functions.invoke("read-card", {
+            body: { image: item.base64, mediaType: "image/jpeg", lookupPrices: $("#lookup").checked },
+          });
+          if (error || !data || data.error) throw new Error((data && data.error) || (error && error.message) || "No answer");
+
+          for (const key of Object.keys(item.inputs)) {
+            if (data[key] != null && data[key] !== "") item.inputs[key].value = data[key];
+          }
+          item.priceNote = data.price_note || null;
+          setStatus(item, "Check the details, then save.", "ok");
+        } catch (e) {
+          console.error("read-card failed:", e);
+          setStatus(item, "Could not read this card automatically. Fill in the details by hand.", "error");
+        } finally {
+          item.base64 = null; // free memory
+        }
+      }
+
+      // Read two photos at the same time
+      async function readAll(list, limit = 2) {
+        let next = 0;
+        const workers = Array.from({ length: limit }, async () => {
+          while (next < list.length) await analyze(list[next++]);
+        });
+        await Promise.all(workers);
+      }
+
+      // ---------- choose photos ----------
+      $("#files").addEventListener("change", async (event) => {
+        const chosen = Array.from(event.target.files);
+        event.target.value = "";
+        if (!chosen.length) return;
+
+        const room = MAX - items.filter((i) => !i.saved).length;
+        if (room <= 0) return say(topMsg, "This batch is full. Save these cards first, then add the next 25.", "error");
+        const take = chosen.slice(0, room);
+        say(topMsg, chosen.length > room ? "Only the first " + room + " photos were added (25 per batch)." : "", chosen.length > room ? "error" : "");
+
+        const fresh = [];
+        for (const file of take) {
+          const item = { id: nextId++, saved: false };
+          try {
+            Object.assign(item, await shrink(file));
+          } catch {
+            say(topMsg, "One photo could not be opened. Use JPG or PNG photos.", "error");
+            continue;
+          }
+          items.push(item);
+          buildRow(item);
+          setStatus(item, $("#auto").checked ? "Waiting..." : "Fill in the details.");
+          fresh.push(item);
+        }
+        updateSlots();
+
+        if ($("#auto").checked) await readAll(fresh);
+      });
+
+      // ---------- save everything ----------
+      saveBtn.addEventListener("click", async () => {
+        const todo = items.filter((i) => !i.saved);
+        const ready = todo.filter((i) => i.inputs.player_name.value.trim());
+        if (!ready.length) return say(saveMsg, "Add a player name to at least one card.");
+
+        saveBtn.disabled = true;
+        let saved = 0;
+        const num = (input) => (input.value === "" ? null : Number(input.value));
+
+        for (const item of ready) {
+          say(saveMsg, "Saving " + (saved + 1) + " of " + ready.length + "...");
+          const path = user.id + "/" + Date.now() + "-" + item.id + ".jpg";
+          const up = await db.storage.from("card-photos").upload(path, item.blob, { contentType: "image/jpeg" });
+          if (up.error) {
+            setStatus(item, "Photo upload failed: " + up.error.message, "error");
+            continue;
+          }
+          const photoUrl = db.storage.from("card-photos").getPublicUrl(path).data.publicUrl;
+          const i = item.inputs;
+          const { error } = await db.from("cards").insert({
+            owner_id: user.id,
+            player_name: i.player_name.value.trim(),
+            club: i.club.value.trim() || null,
+            nationality: i.nationality.value.trim() || null,
+            company: i.company.value.trim() || null,
+            card_set: i.card_set.value.trim() || null,
+            card_year: num(i.card_year),
+            price_low: num(i.price_low),
+            price_high: num(i.price_high),
+            price_source: item.priceNote || null,
+            photo_url: photoUrl,
+          });
+          if (error) {
+            setStatus(item, "Could not save: " + error.message, "error");
+            await db.storage.from("card-photos").remove([path]);
+            continue;
+          }
+          item.saved = true;
+          item.rowEl.classList.add("done");
+          Object.values(item.inputs).forEach((input) => (input.disabled = true));
+          setStatus(item, "Saved.", "ok");
+          saved++;
+        }
+
+        saveBtn.disabled = false;
+        updateSlots();
+        const left = ready.length - saved + (todo.length - ready.length);
+        say(saveMsg, saved + " saved." + (left ? " " + left + " not saved yet (missing a name or an error)." : ""));
+        if (saved) $("#to-cards").hidden = false;
+      });
+
+      updateSlots();
+    })();
+  </script>
+</body>
+</html>

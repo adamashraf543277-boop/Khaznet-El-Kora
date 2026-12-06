@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Admin – Khaznet El Kora</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar" id="topbar"></header>
+
+  <main class="page">
+    <h1 class="page-title">Admin</h1>
+    <p class="lead" id="summary"></p>
+    <p class="msg" id="admin-msg" aria-live="polite"></p>
+
+    <section class="block" aria-labelledby="users-title">
+      <h2 id="users-title">Users</h2>
+      <div class="tablewrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Username</th>
+              <th>Joined</th>
+              <th>Cards</th>
+              <th>Players</th>
+              <th>Estimated value</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="users-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="block" id="user-cards" hidden aria-labelledby="uc-title">
+      <div class="collection-head">
+        <div>
+          <h2 id="uc-title"></h2>
+          <span class="meta" id="uc-count"></span>
+        </div>
+        <div>
+          <label for="uc-filter" class="meta">Search these cards</label>
+          <input id="uc-filter" type="search" placeholder="Player, club, nationality, company" />
+        </div>
+      </div>
+      <div class="grid" id="uc-grid"></div>
+    </section>
+
+    <section class="block" aria-labelledby="fr-title">
+      <h2 id="fr-title">Friendships</h2>
+      <p class="meta">Block a friendship to stop that pair from seeing each other's cards. Unblock to allow it again.</p>
+      <div class="tablewrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Requester</th>
+              <th>Receiver</th>
+              <th>Status</th>
+              <th>Requester sees receiver's cards</th>
+              <th>Receiver sees requester's cards</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="fr-body"></tbody>
+        </table>
+      </div>
+      <p class="empty-line" id="fr-empty" hidden>No friendships yet.</p>
+    </section>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="app.js"></script>
+  <script>
+    (async () => {
+      const { user } = await initPage("admin", { admin: true });
+
+      let profiles = [];
+      let cards = [];
+      let friendships = [];
+      let selectedId = null;
+
+      const msg = $("#admin-msg");
+      const say = (text, type = "") => {
+        msg.textContent = text;
+        msg.className = "msg " + type;
+      };
+
+      // Supabase returns at most 1000 rows per request, so read in pages
+      async function fetchAll(table) {
+        let all = [];
+        let from = 0;
+        while (true) {
+          const { data, error } = await db
+            .from(table)
+            .select("*")
+            .order("created_at", { ascending: true })
+            .range(from, from + 999);
+          if (error) throw error;
+          all = all.concat(data);
+          if (data.length < 1000) break;
+          from += 1000;
+        }
+        return all;
+      }
+
+      async function load() {
+        try {
+          [profiles, cards, friendships] = await Promise.all([
+            fetchAll("profiles"),
+            fetchAll("cards"),
+            fetchAll("friendships"),
+          ]);
+        } catch (e) {
+          return say("Could not load data: " + e.message, "error");
+        }
+        drawUsers();
+        drawFriendships();
+        if (selectedId) drawUserCards();
+      }
+
+      const nameOf = (id) => (profiles.find((p) => p.id === id) || {}).username || "Unknown user";
+
+      // run an admin action, then refresh everything
+      async function act(fn) {
+        say("");
+        const { error } = await fn();
+        if (error) say(error.message, "error");
+        await load();
+      }
+
+      // ---------- users ----------
+      function statsFor(ownerId) {
+        const mine = cards.filter((c) => c.owner_id === ownerId);
+        const players = new Set(mine.map((c) => c.player_name.trim().toLowerCase()));
+        let low = 0;
+        let high = 0;
+        let priced = 0;
+        for (const c of mine) {
+          if (c.price_low == null && c.price_high == null) continue;
+          priced++;
+          low += Number(c.price_low ?? c.price_high);
+          high += Number(c.price_high ?? c.price_low);
+        }
+        return { count: mine.length, players: players.size, value: priced ? moneyRange(low, high) : "No prices yet" };
+      }
+
+      function drawUsers() {
+        $("#summary").textContent =
+          profiles.length + (profiles.length === 1 ? " user" : " users") + " and " +
+          cards.length + (cards.length === 1 ? " card" : " cards") + " in total.";
+
+        $("#users-body").replaceChildren(
+          ...profiles.map((p) => {
+            const s = statsFor(p.id);
+            const isMe = p.id === user.id;
+            return el(
+              "tr",
+              {},
+              el("td", {}, p.username + " ", p.role === "admin" && el("span", { class: "badge gold", text: "admin" })),
+              el("td", { text: p.created_at ? new Date(p.created_at).toLocaleDateString() : "" }),
+              el("td", { text: String(s.count) }),
+              el("td", { text: String(s.players) }),
+              el("td", { text: s.value }),
+              el("td", {}, el("span", { class: "badge" + (p.disabled ? " bad" : ""), text: p.disabled ? "Disabled" : "Active" })),
+              el(
+                "td",
+                {},
+                el(
+                  "div",
+                  { class: "actions-cell" },
+                  el("button", { type: "button", class: "small", text: "View cards", onclick: () => openUser(p.id) }),
+                  !isMe &&
+                    el("button", {
+                      type: "button",
+                      class: "small " + (p.disabled ? "ghost" : "danger"),
+                      text: p.disabled ? "Enable" : "Disable",
+                      onclick: () => {
+                        if (!p.disabled && !confirm("Disable " + p.username + "? They will be signed out and their cards hidden from friends.")) return;
+                        act(() => db.rpc("admin_set_disabled", { p_id: p.id, p_disabled: !p.disabled }));
+                      },
+                    })
+                )
+              )
+            );
+          })
+        );
+      }
+
+      // ---------- one user's cards ----------
+      function openUser(id) {
+        selectedId = id;
+        $("#uc-filter").value = "";
+        $("#user-cards").hidden = false;
+        drawUserCards();
+        $("#user-cards").scrollIntoView({ behavior: "smooth" });
+      }
+
+      function drawUserCards() {
+        const q = $("#uc-filter").value.trim().toLowerCase();
+        const mine = cards.filter((c) => c.owner_id === selectedId);
+        const shown = mine.filter((c) =>
+          [c.player_name, c.club, c.nationality, c.company, c.card_set].filter(Boolean).join(" ").toLowerCase().includes(q)
+        );
+        const s = statsFor(selectedId);
+
+        $("#uc-title").textContent = "Cards of " + nameOf(selectedId);
+        $("#uc-count").textContent = s.count + " cards, " + s.players + " different players, estimated value " + s.value;
+        $("#uc-grid").replaceChildren(
+          ...(shown.length
+            ? shown.map((c) => cardTile(c))
+            : [el("div", { class: "empty", text: mine.length ? "No card matches that search." : "This user has no cards yet." })])
+        );
+      }
+
+      $("#uc-filter").addEventListener("input", drawUserCards);
+
+      // ---------- friendships ----------
+      function yesNo(value) {
+        return el("span", { class: "badge" + (value ? "" : " bad"), text: value ? "Yes" : "No" });
+      }
+
+      function drawFriendships() {
+        $("#fr-empty").hidden = friendships.length > 0;
+        $("#fr-body").replaceChildren(
+          ...friendships.map((f) =>
+            el(
+              "tr",
+              {},
+              el("td", { text: nameOf(f.requester_id) }),
+              el("td", { text: nameOf(f.receiver_id) }),
+              el("td", {}, f.admin_blocked ? el("span", { class: "badge bad", text: "Blocked" }) : el("span", { class: "badge", text: f.status })),
+              el("td", {}, yesNo(f.requester_can_see)),
+              el("td", {}, yesNo(f.receiver_can_see)),
+              el(
+                "td",
+                {},
+                el(
+                  "div",
+                  { class: "actions-cell" },
+                  el("button", {
+                    type: "button",
+                    class: "small " + (f.admin_blocked ? "ghost" : "danger"),
+                    text: f.admin_blocked ? "Unblock" : "Block",
+                    onclick: () => act(() => db.rpc("admin_set_block", { p_id: f.id, p_blocked: !f.admin_blocked })),
+                  }),
+                  el("button", {
+                    type: "button",
+                    class: "small ghost",
+                    text: "Remove",
+                    onclick: () => {
+                      if (confirm("Remove the friendship between " + nameOf(f.requester_id) + " and " + nameOf(f.receiver_id) + "?")) {
+                        act(() => db.from("friendships").delete().eq("id", f.id));
+                      }
+                    },
+                  })
+                )
+              )
+            )
+          )
+        );
+      }
+
+      load();
+    })();
+  </script>
+</body>
+</html>
