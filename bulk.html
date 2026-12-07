@@ -158,7 +158,11 @@
           setStatus(item, "Check the details, then save.", "ok");
         } catch (e) {
           console.error("read-card failed:", e);
-          setStatus(item, "Could not read this card automatically. Fill in the details by hand.", "error");
+          setStatus(
+            item,
+            "Could not read this card automatically. Reason: " + (e && e.message ? e.message : "unknown") + ". Fill in the details by hand.",
+            "error"
+          );
         } finally {
           item.base64 = null; // free memory
         }
