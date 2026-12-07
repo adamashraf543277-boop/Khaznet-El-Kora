@@ -136,9 +136,19 @@
       async function analyze(item) {
         setStatus(item, "Reading the card...");
         try {
-          const { data, error } = await db.functions.invoke("read-card", {
-            body: { image: item.base64, mediaType: "image/jpeg", lookupPrices: $("#lookup").checked },
-          });
+          let data = null;
+          let error = null;
+          for (let attempt = 0; attempt < 4; attempt++) {
+            ({ data, error } = await db.functions.invoke("read-card", {
+              body: { image: item.base64, mediaType: "image/jpeg", lookupPrices: $("#lookup").checked },
+            }));
+            if (data && data.rate_limited) {
+              setStatus(item, "The free AI limit was reached. Waiting a moment, then trying again...");
+              await sleep(20000);
+              continue;
+            }
+            break;
+          }
           if (error || !data || data.error) throw new Error((data && data.error) || (error && error.message) || "No answer");
 
           for (const key of Object.keys(item.inputs)) {
@@ -154,13 +164,14 @@
         }
       }
 
-      // Read two photos at the same time
-      async function readAll(list, limit = 2) {
-        let next = 0;
-        const workers = Array.from({ length: limit }, async () => {
-          while (next < list.length) await analyze(list[next++]);
-        });
-        await Promise.all(workers);
+      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+      // Read one photo at a time with a short pause (the free AI plan has a per-minute limit)
+      async function readAll(list) {
+        for (let n = 0; n < list.length; n++) {
+          await analyze(list[n]);
+          if (n < list.length - 1) await sleep(6000);
+        }
       }
 
       // ---------- choose photos ----------
