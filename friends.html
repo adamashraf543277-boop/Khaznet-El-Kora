@@ -204,7 +204,7 @@
           return grid.replaceChildren(el("div", { class: "empty", text: "No cards to show. They may have none yet, or they stopped sharing." }));
         }
         $("#fc-count").textContent = data.length + (data.length === 1 ? " card" : " cards");
-        grid.replaceChildren(...data.map((c) => cardTile(c)));
+        grid.replaceChildren(...data.map((c) => cardTile(c, { onBuy: (card) => openOrderDialog(card, nameOf(otherId)) })));
         box.scrollIntoView({ behavior: "smooth" });
       }
 
