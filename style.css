@@ -220,3 +220,35 @@ td .actions-cell { display: flex; gap: 0.4rem; flex-wrap: wrap; }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
 }
+
+/* ---------- buy window ---------- */
+.dialog {
+  border: 2px solid var(--turf);
+  border-radius: 12px;
+  padding: 1.4rem;
+  width: min(440px, 92vw);
+  background: var(--paper);
+  color: var(--ink);
+}
+.dialog::backdrop { background: rgba(15, 44, 30, 0.55); }
+.dialog h2 { font-size: 2rem; margin-bottom: 0.2rem; }
+.dialog p { margin: 0.3rem 0 0.8rem; }
+.dialog input[type="range"] { padding: 0; margin-top: 0.5rem; accent-color: var(--turf); }
+.dialog-actions { display: flex; gap: 0.6rem; flex-wrap: wrap; margin-top: 0.4rem; }
+
+/* ---------- orders page ---------- */
+.order-row {
+  display: grid; grid-template-columns: 72px 1fr auto; gap: 1rem; align-items: start;
+  padding: 0.9rem 0; border-bottom: 1px solid var(--line);
+}
+.order-row:last-child { border-bottom: 0; }
+.order-thumb { width: 72px; aspect-ratio: 5 / 7; object-fit: cover; border-radius: 6px; background: var(--turf); display: block; }
+.order-info .name { font-family: var(--head); font-size: 1.5rem; font-weight: 700; line-height: 1.1; }
+.order-info > div { margin-bottom: 0.1rem; }
+.order-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; justify-content: flex-end; }
+
+@media (max-width: 860px) {
+  .order-row { grid-template-columns: 56px 1fr; }
+  .order-thumb { width: 56px; }
+  .order-actions { grid-column: 1 / -1; justify-content: flex-start; }
+}
