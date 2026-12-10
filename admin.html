@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -69,6 +68,28 @@
       </div>
       <p class="empty-line" id="fr-empty" hidden>No friendships yet.</p>
     </section>
+
+    <section class="block" aria-labelledby="or-title">
+      <h2 id="or-title">Orders</h2>
+      <p class="meta">Buy requests between friends. The admin can read them here.</p>
+      <div class="tablewrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Card</th>
+              <th>Seller</th>
+              <th>Buyer</th>
+              <th>Offer</th>
+              <th>Place</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="or-body"></tbody>
+        </table>
+      </div>
+      <p class="empty-line" id="or-empty" hidden>No orders yet.</p>
+    </section>
   </main>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -80,6 +101,7 @@
       let profiles = [];
       let cards = [];
       let friendships = [];
+      let orders = [];
       let selectedId = null;
 
       const msg = $("#admin-msg");
@@ -108,16 +130,18 @@
 
       async function load() {
         try {
-          [profiles, cards, friendships] = await Promise.all([
+          [profiles, cards, friendships, orders] = await Promise.all([
             fetchAll("profiles"),
             fetchAll("cards"),
             fetchAll("friendships"),
+            fetchAll("orders").catch(() => []),
           ]);
         } catch (e) {
           return say("Could not load data: " + e.message, "error");
         }
         drawUsers();
         drawFriendships();
+        drawOrders();
         if (selectedId) drawUserCards();
       }
 
@@ -260,6 +284,26 @@
               )
             )
           )
+        );
+      }
+
+      function drawOrders() {
+        $("#or-empty").hidden = orders.length > 0;
+        $("#or-body").replaceChildren(
+          ...orders.map((o) => {
+            const bad = o.status === "declined" || o.status === "cancelled";
+            return el(
+              "tr",
+              {},
+              el("td", { text: new Date(o.created_at).toLocaleDateString() }),
+              el("td", { text: o.card_name }),
+              el("td", { text: nameOf(o.seller_id) }),
+              el("td", { text: nameOf(o.buyer_id) }),
+              el("td", { text: o.offered_price != null ? money(o.offered_price) : "" }),
+              el("td", { text: o.place }),
+              el("td", {}, el("span", { class: "badge" + (bad ? " bad" : o.status === "pending" ? " gold" : ""), text: o.status }))
+            );
+          })
         );
       }
 
