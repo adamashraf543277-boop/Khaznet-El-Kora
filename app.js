@@ -3,8 +3,8 @@
 //    Supabase dashboard > Project Settings > API
 //    Use the "anon" / "publishable" key. NEVER the service_role key.
 // ============================================================
-const SUPABASE_URL = "https://YOUR-PROJECT.supabase.co";
-const SUPABASE_KEY = "YOUR-ANON-PUBLIC-KEY";
+const SUPABASE_URL = "https://dpmkdcsqpzjxouutflsq.supabase.co";
+const SUPABASE_KEY = "sb_publishable_m1TQ47fR_xkTpKttZCIDyQ_LZE3eQqe";
 
 // The website name shown in the top bar. Change it here.
 const SITE_NAME = "Khaznet El Kora";
