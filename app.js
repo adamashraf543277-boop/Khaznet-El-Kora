@@ -3,8 +3,8 @@
 //    Supabase dashboard > Project Settings > API
 //    Use the "anon" / "publishable" key. NEVER the service_role key.
 // ============================================================
-const SUPABASE_URL = "https://dpmkdcsqpzjxouutflsq.supabase.co";
-const SUPABASE_KEY = "sb_publishable_m1TQ47fR_xkTpKttZCIDyQ_LZE3eQqe";
+const SUPABASE_URL = "https://YOUR-PROJECT.supabase.co";
+const SUPABASE_KEY = "YOUR-ANON-PUBLIC-KEY";
 
 // The website name shown in the top bar. Change it here.
 const SITE_NAME = "Khaznet El Kora";
@@ -104,6 +104,7 @@ function renderNav(active, profile, user) {
     { id: "cards", href: "cards.html", label: "My cards" },
     { id: "bulk", href: "bulk.html", label: "Add many" },
     { id: "friends", href: "friends.html", label: "Friends" },
+    { id: "orders", href: "orders.html", label: "Orders" },
   ];
   if (profile && profile.role === "admin") links.push({ id: "admin", href: "admin.html", label: "Admin" });
 
@@ -115,10 +116,21 @@ function renderNav(active, profile, user) {
     el("button", { type: "button", text: "Log out", onclick: logout })
   );
   $("#topbar").replaceChildren(el("div", { class: "brand", text: SITE_NAME }), nav);
+
+  // show how many buy requests are waiting for me, e.g. "Orders (2)"
+  db.from("orders")
+    .select("id", { count: "exact", head: true })
+    .eq("seller_id", user.id)
+    .eq("status", "pending")
+    .then(({ count }) => {
+      const link = document.querySelector('#topbar a[href="orders.html"]');
+      if (count && link) link.textContent = "Orders (" + count + ")";
+    });
 }
 
 // ---------- one card tile (used on every page) ----------
 // options.onDelete: show a Delete button
+// options.onBuy: show a Buy / Contact seller button (used when a friend views the cards)
 function cardTile(c, options = {}) {
   const photo = c.photo_url
     ? el(
@@ -147,9 +159,106 @@ function cardTile(c, options = {}) {
       el(
         "div",
         { class: "actions" },
+        options.onBuy && el("button", { type: "button", text: price ? "Buy" : "Contact seller", onclick: () => options.onBuy(c) }),
         el("a", { class: "btn ghost", href: soldLink(c), target: "_blank", rel: "noopener", text: "Sold prices" }),
         options.onDelete && el("button", { type: "button", class: "danger", text: "Delete", onclick: () => options.onDelete(c) })
       )
     )
   );
+}
+
+// ---------- Buy / Contact seller window ----------
+// The buyer picks a price inside the seller's range, says where to receive the card,
+// and the request goes to the seller's Orders page.
+function openOrderDialog(card, sellerName) {
+  const lowRaw = card.price_low != null ? card.price_low : card.price_high;
+  const highRaw = card.price_high != null ? card.price_high : card.price_low;
+  const hasRange = lowRaw != null && highRaw != null;
+  const lo = hasRange ? Math.min(Number(lowRaw), Number(highRaw)) : null;
+  const hi = hasRange ? Math.max(Number(lowRaw), Number(highRaw)) : null;
+  const fixed = hasRange && lo === hi;
+
+  const dlg = el("dialog", { class: "dialog", "aria-labelledby": "ord-title" });
+  const say = (text, type = "") => {
+    note.textContent = text;
+    note.className = "msg " + type;
+  };
+
+  const price = el("input", {
+    id: "ord-price",
+    type: "number",
+    step: "0.01",
+    min: hasRange ? String(lo) : "0",
+    ...(hasRange ? { max: String(hi) } : {}),
+    required: "",
+  });
+  if (hasRange) price.value = String(lo);
+  if (fixed) price.readOnly = true;
+
+  const slider =
+    hasRange && !fixed
+      ? el("input", { type: "range", min: String(lo), max: String(hi), step: "any", value: String(lo), "aria-label": "Slide to choose the price" })
+      : null;
+  if (slider) {
+    slider.addEventListener("input", () => (price.value = String(Math.round(Number(slider.value) * 100) / 100)));
+    price.addEventListener("input", () => (slider.value = price.value));
+  }
+
+  const place = el("input", { id: "ord-place", type: "text", maxlength: "200", required: "", placeholder: "Where do you want to receive the card?" });
+  const message = el("input", { id: "ord-msg", type: "text", maxlength: "500", placeholder: "A note or your phone number" });
+  const note = el("p", { class: "msg", "aria-live": "polite" });
+  const send = el("button", { type: "submit", text: "Send request" });
+  const cancel = el("button", { type: "button", class: "ghost", text: "Cancel", onclick: () => dlg.close() });
+
+  const range = !hasRange
+    ? "The seller has not set a price. Offer an amount."
+    : fixed
+    ? "Price: " + money(lo)
+    : "Choose a price between " + money(lo) + " and " + money(hi) + ".";
+
+  const form = el(
+    "form",
+    { novalidate: "" },
+    el("h2", { id: "ord-title", text: card.player_name }),
+    el("p", { class: "meta", text: "Seller: " + sellerName }),
+    el("p", { text: range }),
+    el("div", { class: "field" }, el("label", { for: "ord-price", text: "Your price ($)" }), price, slider),
+    el("div", { class: "field" }, el("label", { for: "ord-place", text: "Place" }), place),
+    el("div", { class: "field" }, el("label", { for: "ord-msg", text: "Message or phone (optional)" }), message),
+    el("div", { class: "dialog-actions" }, send, cancel),
+    note
+  );
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const value = Number(price.value);
+    if (price.value === "" || !(value >= 0)) return say("Choose a price.", "error");
+    if (hasRange && (value < lo || value > hi)) return say("Choose a price between " + money(lo) + " and " + money(hi) + ".", "error");
+    if (!place.value.trim()) return say("Write the place where you want to receive the card.", "error");
+
+    send.disabled = true;
+    say("Sending...");
+    const { error } = await db.rpc("create_order", {
+      p_card_id: card.id,
+      p_price: value,
+      p_place: place.value.trim(),
+      p_message: message.value.trim() || null,
+    });
+    if (error) {
+      send.disabled = false;
+      const duplicate = error.code === "23505" || /duplicate key/i.test(error.message);
+      return say(duplicate ? "You already sent a request for this card. It is waiting for the seller." : error.message, "error");
+    }
+
+    form.replaceChildren(
+      el("h2", { text: "Request sent" }),
+      el("p", { text: sellerName + " will see your request on their Orders page. Follow it on your Orders page." }),
+      el("div", { class: "dialog-actions" }, el("a", { class: "btn", href: "orders.html", text: "Go to Orders" }), el("button", { type: "button", class: "ghost", text: "Close", onclick: () => dlg.close() }))
+    );
+  });
+
+  dlg.append(form);
+  dlg.addEventListener("close", () => dlg.remove());
+  document.body.append(dlg);
+  dlg.showModal();
 }
