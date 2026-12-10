@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Orders – Khaznet El Kora</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar" id="topbar"></header>
+
+  <main class="page">
+    <h1 class="page-title">Orders</h1>
+    <p class="lead">
+      When a friend wants to buy one of your cards, the request appears here. Accept it, then arrange the handover
+      with the buyer. The site does not take payments: you and the buyer settle payment yourselves.
+    </p>
+    <p class="msg" id="orders-msg" aria-live="polite"></p>
+
+    <section class="block" aria-labelledby="in-title">
+      <h2 id="in-title">Requests for my cards</h2>
+      <div id="incoming"></div>
+    </section>
+
+    <section class="block" aria-labelledby="out-title">
+      <h2 id="out-title">My requests</h2>
+      <div id="outgoing"></div>
+    </section>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="app.js"></script>
+  <script>
+    (async () => {
+      const { user } = await initPage("orders");
+
+      const names = {}; // user id -> username
+      let orders = [];
+
+      const msg = $("#orders-msg");
+      const say = (text, type = "") => {
+        msg.textContent = text;
+        msg.className = "msg " + type;
+      };
+      const nameOf = (id) => names[id] || "Unknown user";
+
+      async function load() {
+        const { data, error } = await db
+          .from("orders")
+          .select("*")
+          .or("buyer_id.eq." + user.id + ",seller_id.eq." + user.id)
+          .order("created_at", { ascending: false });
+        if (error) {
+          return say(
+            /relation .*orders|schema cache|does not exist/i.test(error.message)
+              ? "The orders part of the database is not set up yet. Run orders.sql in Supabase."
+              : "Could not load orders: " + error.message,
+            "error"
+          );
+        }
+        orders = data;
+
+        const ids = [...new Set(orders.flatMap((o) => [o.buyer_id, o.seller_id]))];
+        if (ids.length) {
+          const { data: people } = await db.from("profiles").select("id, username").in("id", ids);
+          (people || []).forEach((p) => (names[p.id] = p.username));
+        }
+        draw();
+      }
+
+      async function setStatus(order, status) {
+        say("");
+        const { error } = await db.rpc("update_order_status", { p_id: order.id, p_status: status });
+        if (error) say(error.message, "error");
+        await load();
+      }
+
+      function statusBadge(status) {
+        const bad = status === "declined" || status === "cancelled";
+        const gold = status === "pending";
+        return el("span", { class: "badge" + (bad ? " bad" : gold ? " gold" : ""), text: status });
+      }
+
+      function orderRow(o, role) {
+        const other = role === "seller" ? o.buyer_id : o.seller_id;
+        const thumb = o.card_photo_url
+          ? el("img", { class: "order-thumb", src: o.card_photo_url, alt: "", loading: "lazy" })
+          : el("div", { class: "order-thumb" });
+
+        const info = el(
+          "div",
+          { class: "order-info" },
+          el("div", { class: "name", text: o.card_name }),
+          el("div", { class: "meta", text: (role === "seller" ? "Buyer: " : "Seller: ") + nameOf(other) }),
+          el("div", { text: "Offer: " + (o.offered_price != null ? money(o.offered_price) : "no price") }),
+          el("div", { text: "Place: " + o.place }),
+          o.message && el("div", { class: "meta", text: "Message: " + o.message }),
+          el("div", {}, statusBadge(o.status), " ", el("span", { class: "meta", text: new Date(o.created_at).toLocaleString() }))
+        );
+
+        const actions = el("div", { class: "order-actions" });
+        if (role === "seller" && o.status === "pending") {
+          actions.append(
+            el("button", { type: "button", text: "Accept", onclick: () => setStatus(o, "accepted") }),
+            el("button", { type: "button", class: "danger", text: "Decline", onclick: () => setStatus(o, "declined") })
+          );
+        } else if (role === "seller" && o.status === "accepted") {
+          actions.append(el("button", { type: "button", text: "Mark as done", onclick: () => setStatus(o, "completed") }));
+        } else if (role === "buyer" && o.status === "pending") {
+          actions.append(
+            el("button", {
+              type: "button",
+              class: "ghost small",
+              text: "Cancel request",
+              onclick: () => {
+                if (confirm("Cancel your request for " + o.card_name + "?")) setStatus(o, "cancelled");
+              },
+            })
+          );
+        }
+
+        return el("div", { class: "order-row" }, thumb, info, actions);
+      }
+
+      function draw() {
+        const incoming = orders.filter((o) => o.seller_id === user.id);
+        const outgoing = orders.filter((o) => o.buyer_id === user.id);
+
+        $("#incoming").replaceChildren(
+          ...(incoming.length
+            ? incoming.map((o) => orderRow(o, "seller"))
+            : [el("p", { class: "empty-line", text: "No one has asked to buy your cards yet." })])
+        );
+        $("#outgoing").replaceChildren(
+          ...(outgoing.length
+            ? outgoing.map((o) => orderRow(o, "buyer"))
+            : [el("p", { class: "empty-line", text: "You have not asked to buy anything. Open a friend's cards on the Friends page and press Buy." })])
+        );
+      }
+
+      load();
+    })();
+  </script>
+</body>
+</html>
